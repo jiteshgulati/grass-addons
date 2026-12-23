@@ -172,44 +172,13 @@ def cleanup():
     Module("g.remove", type="raster", pattern="xx*", quiet=True, flags="f")
     Module("g.remove", type="raster", pattern="zz*", quiet=True, flags="f")
     Module("g.remove", type="raster", pattern="kk*", quiet=True, flags="f")
-    dem = general.dem
-    find_dem_modified = gs.find_file(f"zz{dem}_modified", element="cell")
-    if find_dem_modified["name"] != "":
-        Module(
-            "g.remove",
-            type="raster",
-            name=f"zz{dem}_modified",
-            quiet=True,
-            flags="f",
-        )
-    find_dem_modified = gs.find_file(f"zz{dem}_modified_full", element="cell")
-    if find_dem_modified["name"] != "":
-        Module(
-            "g.remove",
-            type="raster",
-            name=f"zz{dem}_modified_full",
-            quiet=True,
-            flags="f",
-        )
-    if main.treesmap:
-        find_treesmap = gs.find_file(main.treesmap, element="cell")
-        if find_treesmap["name"] != "":
-            Module("g.remove", type="raster", name=main.treesmap, quiet=True, flags="f")
-    if main.buildmap:
-        find_buildmap = gs.find_file(main.buildmap, element="cell")
-        if find_buildmap["name"] != "":
-            Module("g.remove", type="raster", name=main.buildmap, quiet=True, flags="f")
-    # Removing the MASK based on the viewangle_threshold
-    find_MASK = gs.find_file("MASK", element="cell")
-    if find_MASK["name"] != "":
-        Module("r.mask", flags="r")
-    # Replacing the original MASK in the mapset and removing the temporary
-    # copy "maskera"
-    find_maskera = gs.find_file("maskera", element="cell")
-    if find_maskera["name"] != "":
-        Module("r.mask", raster="maskera")
+    # Removing the MASK based on the viewangle_threshold and replacing it with the
+    # copy of the original MASK, if there was one
+    if gs.find_file("maskera", element="cell", mapset=".")["name"]:
+        Module("g.rename", raster=("maskera", "MASK"), overwrite=True, quiet=True)
         gs.message("replacing the original MASK in the mapset")
-        Module("g.remove", type="raster", name="maskera", quiet=True, flags="f")
+    elif gs.find_file("MASK", element="cell", mapset=".")["name"]:
+        Module("r.mask", flags="r")
 
 
 # starting function. needed for preparing the data
@@ -235,7 +204,7 @@ def general(
         Module(
             "v.to.rast",
             input=treesmap,
-            output=treesmap,
+            output="xxtreesmap",
             use="attr",
             attribute_column=treesheigh,
             quiet=True,
@@ -251,7 +220,7 @@ def general(
         Module(
             "v.to.rast",
             input=buildmap,
-            output=buildmap,
+            output="xxbuildmap",
             use="attr",
             attribute_column=buildheigh,
             quiet=True,
@@ -266,7 +235,7 @@ def general(
         Module(
             "r.mapcalc",
             expression="{B} =  {A}+{C}".format(
-                A=treesmap, B=treesmap, C="xxtruedeviation"
+                A="xxtreesmap", B="xxtreesmap", C="xxtruedeviation"
             ),
             overwrite=True,
             quiet=True,
@@ -274,7 +243,7 @@ def general(
         Module(
             "r.mapcalc",
             expression="{A} = if(isnull({B}),{C},{B})".format(
-                A="zztreesbuildingmap", B=buildmap, C=treesmap
+                A="zztreesbuildingmap", B="xxbuildmap", C="xxtreesmap"
             ),
             quiet=True,
         )
@@ -304,7 +273,7 @@ def general(
         Module(
             "v.to.rast",
             input=treesmap,
-            output=treesmap,
+            output="xxtreesmap",
             use="attr",
             attribute_column=treesheigh,
             quiet=True,
@@ -327,7 +296,7 @@ def general(
         Module(
             "r.mapcalc",
             expression="{B} =  {A}+{C}".format(
-                A=treesmap, B=treesmap, C="xxtruedeviation"
+                A="xxtreesmap", B="xxtreesmap", C="xxtruedeviation"
             ),
             overwrite=True,
             quiet=True,
@@ -335,7 +304,7 @@ def general(
         Module(
             "r.mapcalc",
             expression="{B} = if(isnull({A}),{C},{C}+{A})".format(
-                A=treesmap, B=f"zz{dem}_modified_full", C=dem
+                A="xxtreesmap", B=f"zz{dem}_modified_full", C=dem
             ),
             quiet=True,
         )
@@ -357,7 +326,7 @@ def general(
         Module(
             "v.to.rast",
             input=buildmap,
-            output=buildmap,
+            output="xxbuildmap",
             use="attr",
             attribute_column=buildheigh,
             quiet=True,
@@ -365,7 +334,7 @@ def general(
         Module(
             "r.mapcalc",
             expression="{B} = if(isnull({A}),{C},{C}+{A})".format(
-                A=buildmap, B=f"zz{dem}_modified_full", C=dem
+                A="xxbuildmap", B=f"zz{dem}_modified_full", C=dem
             ),
             quiet=True,
         )
@@ -984,12 +953,11 @@ def compute(
         # removing temporary region
         gs.del_temp_region()
     except Exception as error:
-        # cleaning termporary layers
-        cleanup()
-        gs.fatal(
-            f"ERROR in compute block with point having category {i}:\
-                      {error}"
-        )
+        # this runs in a worker process, so the main process reports the error
+        # and removes the temporary layers
+        raise RuntimeError(
+            f"ERROR in compute block with point having category {i}: {error}"
+        ) from error
 
 
 # the following function is used in parallel to process the combination of the
@@ -1181,7 +1149,7 @@ def main():
 
     # Verify if there is a MASK. In such a case, a copy of the MASK layer is
     # saved to replace it at the end of the process
-    find_MASK = gs.find_file("MASK", element="cell")
+    find_MASK = gs.find_file("MASK", element="cell", mapset=".")
     if find_MASK["name"] != "":
         gs.warning(
             "A MASK layer was found. It will be copied and updated later by\
@@ -1232,8 +1200,6 @@ def main():
                 )
                 pnt = "xxtemppnt3d"
     except Exception as error:
-        # cleaning termporary layers
-        cleanup()
         gs.fatal(
             f"There was an error converting the layer to 3d: {error} Please\
             check if you have provided column and layer information."
@@ -1248,8 +1214,6 @@ def main():
         )
         oradius = 0
     # exporting some variables for other functions
-    main.treesmap = treesmap
-    main.buildmap = buildmap
     main.nprocs = nprocs
     try:
         # setting the starting region alignement to the grid of the DEM
@@ -1300,7 +1264,13 @@ def main():
             memory,
         )
         # running the "compute" function in parallel
-        pool.starmap(compute, [(t) for t in iterate.tasks])
+        try:
+            pool.starmap(compute, [(t) for t in iterate.tasks])
+        except RuntimeError as error:
+            # stopping the other processes before the temporary layers are removed
+            pool.terminate()
+            pool.join()
+            gs.fatal(f"{error}")
         # terminating the parallel computation
         pool.close()
         # using the generated temporary maps to create the final maps
@@ -1345,8 +1315,6 @@ def main():
             # terminating the parallel computation
             pool2.close()
         except Exception as error:
-            # cleaning termporary layers
-            cleanup()
             gs.fatal(f"Some error occurred while combinig temporary maps,  {error}")
 
         else:
