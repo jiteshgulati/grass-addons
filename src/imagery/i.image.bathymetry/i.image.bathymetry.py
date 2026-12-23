@@ -96,7 +96,12 @@ import subprocess
 import os
 
 crctd_lst = []
-crct_bands = []
+# prefix of all temporary maps, unique for this process
+TMP = f"tmp_{os.getpid()}_"
+# name under which the raster mask of the user is kept during the run
+USER_MASK = f"user_mask_{os.getpid()}"
+# True once the module may have set its own raster mask
+own_mask = False
 
 
 def main():
@@ -126,51 +131,52 @@ def main():
         type="point",
         use="attr",
         attribute_column=calibration_column,
-        output="tmp_Calibration_points",
+        output=TMP + "Calibration_points",
     )
     # hull generation from calibration depth points
     gs.run_command(
-        "v.hull", input=Calibration_points, output="tmp_hull", overwrite=True
+        "v.hull", input=Calibration_points, output=TMP + "hull", overwrite=True
     )
     # buffer the hull to ceate a region for including all calibration points
     gs.run_command(
         "v.buffer",
-        input="tmp_hull",
-        output="tmp_buffer",
+        input=TMP + "hull",
+        output=TMP + "buffer",
         distance=float(res["nsres"]),
         overwrite=True,
     )
     if tide_height:
-        cal = gs.parse_command("r.univar", map="tmp_Calibration_points", flags="g")
+        cal = gs.parse_command("r.univar", map=TMP + "Calibration_points", flags="g")
         if float(cal["min"]) >= 0:
             t = float(tide_height)
             gs.mapcalc(
-                exp="{d}=({d}+float({t}))".format(d="tmp_Calibration_points", t=t),
+                exp="{d}=({d}+float({t}))".format(d=TMP + "Calibration_points", t=t),
                 overwrite=True,
             )
         if float(cal["min"]) < 0:
             t = float(tide_height) * -1
             gs.mapcalc(
-                exp="{d}=({d}+float({t}))".format(d="tmp_Calibration_points", t=t),
+                exp="{d}=({d}+float({t}))".format(d=TMP + "Calibration_points", t=t),
                 overwrite=True,
             )
     gs.mapcalc(
         exp="{tmp_ratio}=({Green}/{SWIR})".format(
-            tmp_ratio="tmp_ratio", Green=Green, SWIR=SWIR
+            tmp_ratio=TMP + "ratio", Green=Green, SWIR=SWIR
         )
     )
     gs.mapcalc(
         exp="{tmp_NDVI}=float({NIR}-{Red})/float({NIR}+{Red})".format(
-            tmp_NDVI="tmp_NDVI", NIR=NIR, Red=Red
+            tmp_NDVI=TMP + "NDVI", NIR=NIR, Red=Red
         )
     )
     gs.mapcalc(
         exp="{tmp_water}=if({tmp_ratio} < 1, null(), if({tmp_NDVI} <"
         "0, {tmp_ratio}, null()))".format(
-            tmp_NDVI="tmp_NDVI", tmp_water="tmp_water", tmp_ratio="tmp_ratio"
+            tmp_NDVI=TMP + "NDVI", tmp_water=TMP + "water", tmp_ratio=TMP + "ratio"
         )
     )
-    gs.run_command("r.mask", raster="tmp_water", overwrite=True)
+    set_aside_user_mask()
+    gs.run_command("r.mask", raster=TMP + "water", overwrite=True)
     li = [
         Green,
         Additional_band1,
@@ -185,25 +191,24 @@ def main():
         tmp_ = RasterRow(str(i))
         if tmp_.exist() is False:
             continue
-        crct_bands.append(j)
         gs.message("Ditermining minimum value for %s" % i)
         gs.run_command("g.region", vector=Calibration_points)
         # To ignore zero values
         gs.mapcalc(
-            exp="{tmp_b}=if({x}>1, {x},null())".format(tmp_b="tmp_b", x=str(i)),
+            exp="{tmp_b}=if({x}>1, {x},null())".format(tmp_b=TMP + "b", x=str(i)),
             overwrite=True,
         )
-        tmp_AOI = gs.parse_command("r.univar", map="tmp_b", flags="g")
+        tmp_AOI = gs.parse_command("r.univar", map=TMP + "b", flags="g")
         tmp_AOI_min = float(tmp_AOI["min"])
         gs.run_command("g.region", raster=Green)
         try:
             gs.mapcalc(
                 exp="{tmp_deep}=if({tmp_band}<{band_min}, {tmp_band},null())".format(
-                    tmp_deep="tmp_deep", band_min=tmp_AOI_min, tmp_band=str(i)
+                    tmp_deep=TMP + "deep", band_min=tmp_AOI_min, tmp_band=str(i)
                 ),
                 overwrite=True,
             )
-            gs.run_command("r.mask", raster="tmp_deep", overwrite=True)
+            gs.run_command("r.mask", raster=TMP + "deep", overwrite=True)
             tmp_coe = gs.parse_command(
                 "r.regression.line", mapx=SWIR, mapy=str(i), flags="g"
             )
@@ -212,11 +217,11 @@ def main():
                 gs.run_command("r.mask", vector=Area_of_interest, overwrite=True)
                 gs.run_command("g.region", vector=Area_of_interest)
             else:
-                gs.run_command("r.mask", vector="tmp_buffer", overwrite=True)
+                gs.run_command("r.mask", vector=TMP + "buffer", overwrite=True)
                 gs.run_command("g.region", vector=Calibration_points)
             gs.mapcalc(
                 exp="{tmp_crct}=log({tmp_band}-{a}-{b}*{SWIR})".format(
-                    tmp_crct="tmp_crct" + str(j),
+                    tmp_crct=TMP + "crct" + str(j),
                     tmp_band=str(i),
                     a=float(tmp_coe["a"]),
                     b=float(tmp_coe["b"]),
@@ -224,10 +229,10 @@ def main():
                 ),
                 overwrite=True,
             )
-            gs.run_command("r.mask", raster="tmp_water", overwrite=True)
+            gs.run_command("r.mask", raster=TMP + "water", overwrite=True)
             gs.mapcalc(
                 "{tmp_crctd} = ({tmp_crct} * 1)".format(
-                    tmp_crct="tmp_crct" + str(j), tmp_crctd="tmp_crctd" + str(j)
+                    tmp_crct=TMP + "crct" + str(j), tmp_crctd=TMP + "crctd" + str(j)
                 )
             )
         except:
@@ -236,11 +241,11 @@ def main():
                 gs.run_command("r.mask", vector=Area_of_interest, overwrite=True)
                 gs.run_command("g.region", vector=Area_of_interest)
             else:
-                gs.run_command("r.mask", vector="tmp_buffer", overwrite=True)
+                gs.run_command("r.mask", vector=TMP + "buffer", overwrite=True)
                 gs.run_command("g.region", vector=Calibration_points)
             gs.mapcalc(
                 exp="{tmp_crct}=log({tmp_band}-{a}-{b}*{SWIR})".format(
-                    tmp_crct="tmp_crct" + str(j),
+                    tmp_crct=TMP + "crct" + str(j),
                     tmp_band=str(i),
                     a=float(tmp_coe["a"]),
                     b=float(tmp_coe["b"]),
@@ -248,13 +253,13 @@ def main():
                 ),
                 overwrite=True,
             )
-            gs.run_command("r.mask", raster="tmp_water", overwrite=True)
+            gs.run_command("r.mask", raster=TMP + "water", overwrite=True)
             gs.mapcalc(
                 "{tmp_crctd} = ({tmp_crct} * 1)".format(
-                    tmp_crct="tmp_crct" + str(j), tmp_crctd="tmp_crctd" + str(j)
+                    tmp_crct=TMP + "crct" + str(j), tmp_crctd=TMP + "crctd" + str(j)
                 )
             )
-        crctd_lst.append("tmp_crctd" + str(j))
+        crctd_lst.append(TMP + "crctd" + str(j))
     if fixed_GWR:
         if not gs.find_program("r.gwr", "--help"):
             gs.run_command("g.extension", extension="r.gwr")
@@ -263,7 +268,7 @@ def main():
             bw = gs.parse_command(
                 "r.gwr",
                 mapx=crctd_lst,
-                mapy="tmp_Calibration_points",
+                mapy=TMP + "Calibration_points",
                 kernel="bisquare",
                 flags="ge",
             )
@@ -271,22 +276,22 @@ def main():
             gs.run_command(
                 "r.gwr",
                 mapx=crctd_lst,
-                mapy="tmp_Calibration_points",
-                estimates="tmp_bathymetry",
+                mapy=TMP + "Calibration_points",
+                estimates=TMP + "bathymetry",
                 kernel="bisquare",
                 bandwidth=int(bw["estimate"]),
             )
         else:
             gs.message("Calculating optimal bandwidth using gaussian kernel...")
             bw = gs.parse_command(
-                "r.gwr", mapx=crctd_lst, mapy="tmp_Calibration_points", flags="ge"
+                "r.gwr", mapx=crctd_lst, mapy=TMP + "Calibration_points", flags="ge"
             )
             gs.message("Running Fixed-GWR using gaussian kernel...")
             gs.run_command(
                 "r.gwr",
                 mapx=crctd_lst,
-                mapy="tmp_Calibration_points",
-                estimates="tmp_bathymetry",
+                mapy=TMP + "Calibration_points",
+                estimates=TMP + "bathymetry",
                 bandwidth=int(bw["estimate"]),
             )
     else:
@@ -311,7 +316,7 @@ def main():
                 libraries = "library(%s)\n" % i
                 r_file.write(libraries)
             Green_new, sep, tail = Green.partition("@")
-            r_file.write('grass_file = readRAST("tmp_crctd%s")\n' % Green_new)
+            r_file.write('grass_file = readRAST("%scrctd%s")\n' % (TMP, Green_new))
             r_file.write("raster_file = raster(grass_file)\n")
             frame_file = "pred = as.data.frame(raster_file,na.rm = TRUE,xy = TRUE)\n"
             r_file.write(frame_file)
@@ -321,7 +326,7 @@ def main():
                 tmp_ = RasterRow(str(i))
                 if tmp_.exist() is False:
                     continue
-                r_file.write('grass_file = readRAST("tmp_crctd%s")\n' % j)
+                r_file.write('grass_file = readRAST("%scrctd%s")\n' % (TMP, j))
                 r_file.write("raster_file = raster(grass_file)\n")
                 r_file.write(
                     "frame_pred%s = as.data.frame(raster_file, na.rm = TRUE,"
@@ -332,9 +337,9 @@ def main():
                 r_file.write(pred_file)
                 # For reference_file repeat with MASK
                 gs.run_command(
-                    "r.mask", raster="tmp_Calibration_points", overwrite=True
+                    "r.mask", raster=TMP + "Calibration_points", overwrite=True
                 )
-                r_file.write('grass_file=readRAST("%s")\n' % "tmp_Calibration_points")
+                r_file.write('grass_file=readRAST("%sCalibration_points")\n' % TMP)
                 r_file.write("raster_file = raster(grass_file)\n")
                 frame_file = (
                     "calib = as.data.frame(raster_file,na.rm = TRUE ,xy = TRUE)\n"
@@ -345,7 +350,7 @@ def main():
                 tmp_ = RasterRow(str(i))
                 if tmp_.exist() is False:
                     continue
-                r_file.write('grass_file = readRAST("tmp_crctd%s")\n' % j)
+                r_file.write('grass_file = readRAST("%scrctd%s")\n' % (TMP, j))
                 r_file.write("raster_file = raster(grass_file)\n")
                 r_file.write(
                     "frame_ref%s = as.data.frame(raster_file,na.rm = TRUE,"
@@ -372,9 +377,9 @@ def main():
                     "cat('\nCalculating optimal bandwidth using bisquare kernel..\n')\n"
                 )
                 ref_flag += (
-                    "BW_Rapid_ref.sdf=bw.gwr(tmp_Calibration_points~%s,"
+                    "BW_Rapid_ref.sdf=bw.gwr(%sCalibration_points~%s,"
                     'data=Rapid_ref.sdf, kernel="bisquare",'
-                    "adaptive=TRUE, dMat=DM_Rapid_ref.sdf)\n" % k
+                    "adaptive=TRUE, dMat=DM_Rapid_ref.sdf)\n" % (TMP, k)
                 )
                 ref_flag += "cat('\nCalculating euclidean distance\n')\n"
                 ref_flag += (
@@ -384,11 +389,11 @@ def main():
                 )
                 ref_flag += "cat('\nRunning A-GWR using bisquare kernel\n')\n"
                 ref_flag += (
-                    "GWR_Rapid_pred.sdf=gwr.predict(tmp_Calibration_poi"
+                    "GWR_Rapid_pred.sdf=gwr.predict(%sCalibration_poi"
                     "nts~%s,data=Rapid_ref.sdf, bw = BW_Rapid_ref.sdf,"
                     'predictdata = Rapid_pred.sdf, kernel = "bisquare",'
                     "adaptive = TRUE, dMat1 = DM_Rapid_pred.sdf,"
-                    "dMat2 = DM_Rapid_ref.sdf)\n" % k
+                    "dMat2 = DM_Rapid_ref.sdf)\n" % (TMP, k)
                 )
                 r_file.write(ref_flag)
             if not bisquare:
@@ -396,9 +401,9 @@ def main():
                     "cat('\nCalculating optimal bandwidth using gaussian kernel..\n')\n"
                 )
                 ref_fla += (
-                    "BW_Rapid_ref.sdf=bw.gwr(tmp_Calibration_points~%s,"
+                    "BW_Rapid_ref.sdf=bw.gwr(%sCalibration_points~%s,"
                     'data=Rapid_ref.sdf, kernel="gaussian",'
-                    "adaptive=TRUE, dMat= DM_Rapid_ref.sdf)\n" % k
+                    "adaptive=TRUE, dMat= DM_Rapid_ref.sdf)\n" % (TMP, k)
                 )
                 ref_fla += "cat('\nCalculating euclidean distance\n')\n"
                 ref_fla += (
@@ -408,11 +413,11 @@ def main():
                 )
                 ref_fla += "cat('\nRunning A-GWR using gaussian kernel\n')\n"
                 ref_fla += (
-                    "GWR_Rapid_pred.sdf = gwr.predict(tmp_Calibration_poi"
+                    "GWR_Rapid_pred.sdf = gwr.predict(%sCalibration_poi"
                     "nts~%s,data=Rapid_ref.sdf, bw=BW_Rapid_ref.sdf,"
                     'predictdata = Rapid_pred.sdf, kernel = "gaussian",'
                     "adaptive = TRUE, dMat1 = DM_Rapid_pred.sdf,"
-                    "dMat2 = DM_Rapid_ref.sdf)\n" % k
+                    "dMat2 = DM_Rapid_ref.sdf)\n" % (TMP, k)
                 )
                 r_file.write(ref_fla)
             ref_fil = "Sp_frame = as.data.frame(GWR_Rapid_pred.sdf$SDF)\n"
@@ -424,7 +429,7 @@ def main():
             gs.run_command(
                 "r.in.xyz",
                 input=predict,
-                output="tmp_bathymetry",
+                output=TMP + "bathymetry",
                 skip=1,
                 separator=",",
                 x=(int(le) + 5),
@@ -441,35 +446,37 @@ def main():
                 bw = gs.parse_command(
                     "r.gwr",
                     mapx=crctd_lst,
-                    mapy="tmp_Calibration_points",
+                    mapy=TMP + "Calibration_points",
                     kernel="bisquare",
                     flags="ge",
                 )
                 gs.run_command(
                     "r.gwr",
                     mapx=crctd_lst,
-                    mapy="tmp_Calibration_points",
-                    estimates="tmp_bathymetry",
+                    mapy=TMP + "Calibration_points",
+                    estimates=TMP + "bathymetry",
                     kernel="bisquare",
                     bandwidth=int(bw["estimate"]),
                 )
             else:
                 gs.message("Running Fixed-GWR using gaussian kernel...")
                 bw = gs.parse_command(
-                    "r.gwr", mapx=crctd_lst, mapy="tmp_Calibration_points", flags="ge"
+                    "r.gwr", mapx=crctd_lst, mapy=TMP + "Calibration_points", flags="ge"
                 )
                 gs.run_command(
                     "r.gwr",
                     mapx=crctd_lst,
-                    mapy="tmp_Calibration_points",
-                    estimates="tmp_bathymetry",
+                    mapy=TMP + "Calibration_points",
+                    estimates=TMP + "bathymetry",
                     bandwidth=int(bw["estimate"]),
                 )
-    tmp_rslt_ext = gs.parse_command("r.univar", map="tmp_Calibration_points", flags="g")
+    tmp_rslt_ext = gs.parse_command(
+        "r.univar", map=TMP + "Calibration_points", flags="g"
+    )
     gs.mapcalc(
         exp="{bathymetry}=if({tmp_SDB}>{max_}, null(),"
         "if({tmp_SDB}<{min_}, null(), {tmp_SDB}))".format(
-            tmp_SDB="tmp_bathymetry",
+            tmp_SDB=TMP + "bathymetry",
             bathymetry=bathymetry,
             max_=float(tmp_rslt_ext["max"]),
             min_=float(tmp_rslt_ext["min"]),
@@ -477,22 +484,21 @@ def main():
     )
 
 
+def set_aside_user_mask():
+    """Rename the raster mask of the user, so that the module can set its own"""
+    if gs.find_file("MASK", element="cell", mapset=".")["name"]:
+        gs.run_command("g.rename", raster=("MASK", USER_MASK), quiet=True)
+    global own_mask
+    own_mask = True
+
+
 def cleanup():
-    gs.run_command("g.remove", type="raster", name="MASK", flags="f")
-    rasters = [
-        "tmp_Calibration_points",
-        "tmp_ratio",
-        "tmp_NDVI",
-        "tmp_water",
-        "tmp_b",
-        "tmp_deep",
-        "tmp_bathymetry",
-    ]
-    for band in crct_bands:
-        rasters += ["tmp_crct" + band, "tmp_crctd" + band]
-    gs.run_command("g.remove", type="raster", name=rasters, flags="f")
+    if own_mask:
+        gs.run_command("g.remove", type="raster", name="MASK", flags="f", quiet=True)
+    if gs.find_file(USER_MASK, element="cell", mapset=".")["name"]:
+        gs.run_command("g.rename", raster=(USER_MASK, "MASK"), quiet=True)
     gs.run_command(
-        "g.remove", type="vector", name=["tmp_hull", "tmp_buffer"], flags="f"
+        "g.remove", type="raster,vector", pattern=TMP + "*", flags="f", quiet=True
     )
     try:
         gs.try_remove(predict)
